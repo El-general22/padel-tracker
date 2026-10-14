@@ -631,11 +631,37 @@ function showAuthError(msg,isInfo){
 // Minimal Realtime Database helpers, independent of the main app's fbGet/fbSet
 // (those are defined later in the main script, but these need to run first)
 const AUTH_FIREBASE_URL='https://padel-tracker-deeaf-default-rtdb.europe-west1.firebasedatabase.app';
+
+// Token handling for Realtime Database calls. Every request carries ?auth=<idToken>
+// so the database rules can tell signed-in players from anonymous visitors.
+// _authToken holds the token during signup/login, before the session is saved.
+let _authToken=null;
+let _refreshPromise=null;
+async function getDbToken(){
+  if(_authToken)return _authToken;
+  const s=getAuthSession();
+  if(!s||!s.idToken)return null;
+  // Refresh when the token expires within 2 minutes (ID tokens last 1 hour)
+  if(s.refreshToken&&(!s.expiresAt||s.expiresAt-Date.now()<120000)){
+    if(!_refreshPromise){
+      _refreshPromise=refreshIdToken(s.refreshToken).catch(()=>{}).finally(()=>{_refreshPromise=null;});
+    }
+    await _refreshPromise;
+    const s2=getAuthSession();
+    return (s2&&s2.idToken)||null;
+  }
+  return s.idToken;
+}
+async function dbUrl(base,path){
+  const tok=await getDbToken();
+  return base+path+'.json'+(tok?'?auth='+encodeURIComponent(tok):'');
+}
+
 async function authFbGet(path){
-  try{const r=await fetch(AUTH_FIREBASE_URL+path+'.json');return r.ok?r.json():null;}catch(e){return null;}
+  try{const r=await fetch(await dbUrl(AUTH_FIREBASE_URL,path));return r.ok?r.json():null;}catch(e){return null;}
 }
 async function authFbSet(path,data){
-  try{await fetch(AUTH_FIREBASE_URL+path+'.json',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});}catch(e){}
+  try{await fetch(await dbUrl(AUTH_FIREBASE_URL,path),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});}catch(e){}
 }
 function toPlayerList(raw){
   if(!raw)return[];
@@ -703,6 +729,7 @@ async function doSignup(){
   if(!email||!password){showAuthError(t('auth.fillEmailPassword'));return;}
   try{
     const data=await authRequest('signUp',{email,password,returnSecureToken:true});
+    _authToken=data.idToken;
     if(sel.value==='__other__')await ensurePlayerExists(chosenName);
     await linkAccountToPlayer(data.localId,chosenName);
     finishLogin(data,chosenName);
@@ -714,6 +741,7 @@ async function doLogin(){
   if(!email||!password){showAuthError(t('auth.fillEmailPassword'));return;}
   try{
     const data=await authRequest('signInWithPassword',{email,password,returnSecureToken:true});
+    _authToken=data.idToken;
     const name=await lookupPlayerForUid(data.localId);
     if(!name){
       _pendingAuthData=data;
@@ -751,6 +779,7 @@ function finishLogin(authData,playerName){
     expiresAt:Date.now()+(parseInt(authData.expiresIn||'3600',10)*1000),
     playerName
   });
+  _authToken=null;
   document.getElementById('authScreen').style.display='none';
   startAppAfterAuth();
 }
@@ -775,8 +804,7 @@ function tryRestoreSession(){
     currentPlayerName=sess.playerName;
     authUid=sess.uid;
     document.getElementById('authScreen').style.display='none';
-    startAppAfterAuth();
-    if(sess.refreshToken)refreshIdToken(sess.refreshToken).catch(()=>{});
+    startAppAfterAuth(); // getDbToken() refreshes an expired token before the first DB call
   }else{
     showAuthForm('login');
   }
@@ -1039,32 +1067,44 @@ function tryRestoreSession(){
 
 <script>
 // ============ FIREBASE CONFIG ============
-// SECURITY NOTE: This app uses a PIN lock (client-side) for access control.
-// Firebase rules are set to open (read/write: true) which is acceptable
-// for a private friend group. For stronger security, enable Firebase Auth
-// and update rules to: {".read":"auth!=null",".write":"auth!=null"}
-// The PIN ''235' is the current access code — share only with your group.
+// SECURITY NOTE: players sign in with Firebase Auth; every database request carries
+// the player's ID token (?auth=...). Database rules can therefore require sign-in.
 const FIREBASE_URL = 'https://padel-tracker-deeaf-default-rtdb.europe-west1.firebasedatabase.app';
 
+// All calls carry the player's ID token (?auth=...) via dbUrl(), defined in the auth script.
+let fbLastOk=false; // true when the last fbGet reached the database successfully
 async function fbGet(path){
-  try{const r=await fetch(FIREBASE_URL+path+'.json');return r.ok?r.json():null;}catch(e){return null;}
+  fbLastOk=false;
+  try{
+    const r=await fetch(await dbUrl(FIREBASE_URL,path));
+    fbLastOk=r.ok;
+    return r.ok?r.json():null;
+  }catch(e){return null;}
 }
 async function fbSet(path,data){
-  try{await fetch(FIREBASE_URL+path+'.json',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});}catch(e){}
+  try{await fetch(await dbUrl(FIREBASE_URL,path),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});}catch(e){}
 }
 
 let sseSource=null;
-function startRealtimeSync(){
+let sseRenewTimer=null;
+async function startRealtimeSync(){
   if(sseSource) sseSource.close();
+  clearTimeout(sseRenewTimer);
   try{
-    sseSource=new EventSource(FIREBASE_URL+'/state.json');
+    const url=await dbUrl(FIREBASE_URL,'/state');
+    sseSource=new EventSource(url);
     sseSource.addEventListener('put',e=>{
       try{
         const payload=JSON.parse(e.data);
         if(payload&&payload.data){state=normaliseState(payload.data);renderAll();}
       }catch(err){}
     });
+    // Firebase closes the stream when the token it was opened with expires:
+    // reconnect with a fresh one.
+    sseSource.addEventListener('auth_revoked',()=>{sseSource.close();startRealtimeSync();});
     sseSource.onerror=()=>{sseSource.close();setTimeout(startRealtimeSync,5000);};
+    // Renew the stream proactively before the 1h token expires
+    sseRenewTimer=setTimeout(startRealtimeSync,50*60*1000);
   }catch(e){}
 }
 
@@ -1133,9 +1173,13 @@ async function initApp(){
     const remote=await fbGet('/state');
     if(remote&&(toArrLen(remote.sessions)>0||toArrLen(remote.bulks)>0)){
       state=normaliseState(remote);
-    } else {
+    } else if(fbLastOk){
       await fbSet('/state',DEFAULT_STATE);
       state=normaliseState(DEFAULT_STATE);
+    } else {
+      // Database unreachable or access denied: never overwrite shared data with defaults
+      state=normaliseState(DEFAULT_STATE);
+      showToast(t('toast.offlineDefault'));
     }
   }catch(e){showToast(t('toast.offlineDefault'));}
   showLoading(false);
