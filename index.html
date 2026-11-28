@@ -171,6 +171,21 @@
   .info-row:last-child{border-bottom:none}
   .info-row span:first-child{color:var(--text2)}
   .info-row span:last-child{font-weight:500;font-family:var(--mono)}
+
+  /* Next game */
+  .game-when{font-size:18px;font-weight:600;font-family:'Newsreader',serif}
+  .game-meta{font-size:13px;color:var(--text2);margin-top:2px;overflow-wrap:anywhere}
+  .game-count{font-size:14px;font-weight:700;color:var(--teal-600);margin-top:8px}
+  .rsvp-buttons{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:12px 0 4px}
+  .rsvp-btn{padding:11px 4px;border-radius:var(--radius-sm);border:1px solid var(--border);background:var(--card);color:var(--text2);font-family:var(--font);font-size:13px;font-weight:600;cursor:pointer}
+  .rsvp-btn.active{background:var(--teal-600);border-color:var(--teal-600);color:#fff}
+  .rsvp-group{font-size:12px;font-weight:700;color:var(--text2);margin:12px 0 2px}
+  .rsvp-row{display:flex;align-items:center;gap:8px;padding:5px 0}
+  .rsvp-name{flex:1;min-width:0;font-size:14px}
+  .rsvp-by{display:block;font-size:11px;color:var(--text3)}
+  .rsvp-row select{font-family:var(--font);font-size:12px;padding:5px;border-radius:8px;border:1px solid var(--border);background:var(--card);color:var(--text2)}
+  .game-field{display:block;font-size:12px;color:var(--text2);margin-bottom:8px}
+  .game-field input{display:block;width:100%;margin-top:3px;padding:10px;border:1px solid var(--border);border-radius:var(--radius-sm);font-family:var(--font);font-size:14px;background:var(--card);color:var(--text)}
 </style>
 
   <!-- PWA / iPhone App -->
@@ -334,7 +349,17 @@ const STRINGS={
     'auth.weakPassword':'Password must be at least 6 characters.',
     'auth.invalidEmail':'Please enter a valid email address.',
     'auth.tooManyAttempts':'Too many attempts — please wait a bit and try again.',
-    'aria.logout':'Log out','aria.close':'Close'
+    'aria.logout':'Log out','aria.close':'Close',
+    'game.section':'🎾 Next game','game.none':'No game planned yet.','game.create':'Create game',
+    'game.date':'Date','game.time':'Time','game.venue':'Venue (optional)',
+    'game.confirmed':'Confirmed players: {n}',
+    'game.in':'✅ In','game.maybe':'❓ Maybe','game.out':'❌ Out','game.noreply':'⏳ No reply',
+    'game.yourAnswer':'Your answer','game.setFor':'Answer for {name}','game.updatedBy':'updated by {name}',
+    'game.share':'Share on WhatsApp','game.record':'Record session','game.remove':'Remove game',
+    'game.removeConfirm':'Remove this game and all its answers?',
+    'game.unavailable':'RSVPs are unavailable. Check your connection and the database rules.',
+    'game.needDateTime':'Choose a date and time','game.saveFailed':'Could not save. Please try again.',
+    'game.exists':'A game is already planned','game.shareAnswer':'Answer here:'
   },
   fr:{
     'app.title':'Padel Tracker',
@@ -484,7 +509,17 @@ const STRINGS={
     'auth.weakPassword':'Le mot de passe doit contenir au moins 6 caractères.',
     'auth.invalidEmail':'Veuillez saisir une adresse email valide.',
     'auth.tooManyAttempts':'Trop de tentatives — veuillez patienter puis réessayer.',
-    'aria.logout':'Déconnexion','aria.close':'Fermer'
+    'aria.logout':'Déconnexion','aria.close':'Fermer',
+    'game.section':'🎾 Prochaine partie','game.none':'Aucune partie prévue.','game.create':'Créer la partie',
+    'game.date':'Date','game.time':'Heure','game.venue':'Lieu (optionnel)',
+    'game.confirmed':'Joueurs confirmés : {n}',
+    'game.in':'✅ Présent','game.maybe':'❓ Peut-être','game.out':'❌ Absent','game.noreply':'⏳ Sans réponse',
+    'game.yourAnswer':'Votre réponse','game.setFor':'Réponse pour {name}','game.updatedBy':'modifié par {name}',
+    'game.share':'Partager sur WhatsApp','game.record':'Enregistrer la session','game.remove':'Supprimer la partie',
+    'game.removeConfirm':'Supprimer cette partie et toutes les réponses ?',
+    'game.unavailable':'Réponses indisponibles. Vérifiez la connexion et les règles de la base.',
+    'game.needDateTime':'Choisissez une date et une heure','game.saveFailed':"Échec de l'enregistrement. Réessayez.",
+    'game.exists':'Une partie est déjà prévue','game.shareAnswer':'Répondez ici :'
   }
 };
 const LANG_STORAGE_KEY='padel_lang_v1';
@@ -853,6 +888,8 @@ function tryRestoreSession(){
 
 <!-- DASHBOARD -->
 <div class="panel active" id="panel-dashboard">
+  <div class="section-label" data-i18n="game.section">🎾 Next game</div>
+  <div class="card" id="nextGame" style="margin-bottom:16px"></div>
   <div id="bulkSummary"></div>
   <div class="section-label" data-i18n="dashboard.pocketSection">🏦 Shared Pocket</div>
   <div id="pocketSummary"></div>
@@ -1085,6 +1122,24 @@ async function fbSet(path,data){
   try{await fetch(await dbUrl(FIREBASE_URL,path),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});}catch(e){}
 }
 
+// A stream event only carries what changed: "path" says where it belongs.
+// "put" replaces the value at that path; "patch" updates the listed children.
+function setAtPath(root,parts,value){
+  if(!parts.length)return value;
+  const node=(root&&typeof root==='object')?(Array.isArray(root)?root.slice():{...root}):{};
+  const [head,...rest]=parts;
+  const child=setAtPath(node[head],rest,value);
+  if(child===null||child===undefined)delete node[head];
+  else node[head]=child;
+  return node;
+}
+function applyStreamEvent(current,payload,isPatch){
+  const base=payload.path.split('/').filter(Boolean);
+  if(!isPatch)return setAtPath(current,base,payload.data);
+  return Object.entries(payload.data||{}).reduce(
+    (acc,[k,v])=>setAtPath(acc,base.concat(k.split('/').filter(Boolean)),v),current);
+}
+
 let sseSource=null;
 let sseRenewTimer=null;
 async function startRealtimeSync(){
@@ -1093,12 +1148,17 @@ async function startRealtimeSync(){
   try{
     const url=await dbUrl(FIREBASE_URL,'/state');
     sseSource=new EventSource(url);
-    sseSource.addEventListener('put',e=>{
+    const onData=isPatch=>e=>{
       try{
         const payload=JSON.parse(e.data);
-        if(payload&&payload.data){state=normaliseState(payload.data);renderAll();}
+        if(!payload)return;
+        if(!isPatch&&payload.path==='/'&&!payload.data)return;
+        state=normaliseState(applyStreamEvent(state,payload,isPatch));
+        renderAll();
       }catch(err){}
-    });
+    };
+    sseSource.addEventListener('put',onData(false));
+    sseSource.addEventListener('patch',onData(true));
     // Firebase closes the stream when the token it was opened with expires:
     // reconnect with a fresh one.
     sseSource.addEventListener('auth_revoked',()=>{sseSource.close();startRealtimeSync();});
@@ -1185,6 +1245,7 @@ async function initApp(){
   showLoading(false);
   renderAll();
   startRealtimeSync();
+  startRsvpSync();
 }
 
 function toArrLen(v){
@@ -1432,7 +1493,10 @@ async function addSession(){
   if(!date||!players.length){showToast(t('toast.pickDateAndPlayer'));return;}
   const tickets=hours*tph,perPlayer=(tickets*currentTicketPrice())/players.length;
   state.sessions.push({id:b36(),date,hours,tickets,players,perPlayer});
+  const recordedGameId=recordingGameId;recordingGameId=null;
   showToast(t('toast.saving'));await saveState();showToast(t('toast.sessionRecorded'));renderAll();showPanel('sessions');
+  const open=nextGame();
+  if(recordedGameId&&open&&open.id===recordedGameId)await deleteGame(recordedGameId);
 }
 let bulkPayMode='players'; // 'players' or 'pocket'
 function setBulkPayMode(mode){
@@ -1722,8 +1786,185 @@ async function deleteTopup(id){
   await saveState();openTopupModal();showToast(t('toast.deleted'));renderAll();
 }
 
+// ============ NEXT GAME (RSVP) ============
+// Stored under /rsvps, outside /state, so a full save of /state never overwrites an answer.
+//   /rsvps/next                        {id,date,time,venue,createdBy}
+//   /rsvps/responses/<gameId>/<player> {status,by,at}
+const RSVP_STATUSES=['in','maybe','out'];
+let rsvps={},rsvpStatus='loading';   // 'loading' | 'ready' | 'unavailable'
+let rsvpSource=null,rsvpRenewTimer=null,rsvpRetryTimer=null;
+let recordingGameId=null;
+
+function escHtml(v){return String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+// Firebase keys cannot contain . # $ [ ] /
+function playerKey(name){return String(name).replace(/[%.#$\[\]\/]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase().padStart(2,'0'));}
+function nextGame(){const g=rsvps&&rsvps.next;return(g&&g.id&&g.date)?g:null;}
+function responseFor(game,player){
+  const r=((rsvps.responses||{})[game.id]||{})[playerKey(player)];
+  return(r&&RSVP_STATUSES.includes(r.status))?r:null;
+}
+function groupResponses(game){
+  const groups={in:[],maybe:[],out:[],noreply:[]};
+  state.players.forEach(p=>{const r=responseFor(game,p);groups[r?r.status:'noreply'].push(p);});
+  return groups;
+}
+function gameWhen(g){
+  const d=new Date(g.date+'T00:00:00').toLocaleDateString(appLang==='fr'?'fr-FR':'en-GB',{weekday:'short',day:'numeric',month:'short'});
+  return d+(g.time?' · '+g.time:'');
+}
+
+async function rsvpWrite(path,method,data){
+  try{
+    const opts={method};
+    if(data!==undefined){opts.headers={'Content-Type':'application/json'};opts.body=JSON.stringify(data);}
+    const r=await fetch(await dbUrl(FIREBASE_URL,'/rsvps'+path.split('/').map(encodeURIComponent).join('/')),opts);
+    return r.ok;
+  }catch(e){return false;}
+}
+function applyRsvpLocal(path,data){
+  rsvps=setAtPath(rsvps,path.split('/').filter(Boolean),data)||{};
+  renderNextGame();
+}
+
+async function startRsvpSync(){
+  if(rsvpSource)rsvpSource.close();
+  clearTimeout(rsvpRenewTimer);clearTimeout(rsvpRetryTimer);
+  const retry=()=>{
+    if(rsvpSource)rsvpSource.close();
+    rsvpStatus='unavailable';renderNextGame();
+    clearTimeout(rsvpRetryTimer);rsvpRetryTimer=setTimeout(startRsvpSync,5000);
+  };
+  try{
+    rsvpSource=new EventSource(await dbUrl(FIREBASE_URL,'/rsvps'));
+    const onData=isPatch=>e=>{
+      try{
+        const payload=JSON.parse(e.data);
+        if(!payload)return;
+        rsvps=applyStreamEvent(rsvps,payload,isPatch)||{};
+        rsvpStatus='ready';renderNextGame();
+      }catch(err){}
+    };
+    rsvpSource.addEventListener('put',onData(false));
+    rsvpSource.addEventListener('patch',onData(true));
+    rsvpSource.addEventListener('auth_revoked',()=>{rsvpSource.close();startRsvpSync();});
+    rsvpSource.addEventListener('cancel',retry);
+    rsvpSource.onerror=retry;
+    rsvpRenewTimer=setTimeout(startRsvpSync,50*60*1000);
+  }catch(e){retry();}
+}
+
+function renderNextGame(){
+  const el=document.getElementById('nextGame');if(!el)return;
+  if(rsvpStatus!=='ready'){
+    el.innerHTML='<div class="game-meta">'+t(rsvpStatus==='loading'?'loading.text':'game.unavailable')+'</div>';return;
+  }
+  const g=nextGame();
+  if(!g){
+    // Keep what is being typed if a re-render happens
+    const val=id=>{const i=document.getElementById(id);return i?escHtml(i.value):'';};
+    const date=val('gameDate'),time=val('gameTime'),venue=val('gameVenue');
+    el.innerHTML='<div class="game-meta" style="margin-bottom:10px">'+t('game.none')+'</div>'
+      +'<label class="game-field">'+t('game.date')+'<input type="date" id="gameDate" value="'+date+'"></label>'
+      +'<label class="game-field">'+t('game.time')+'<input type="time" id="gameTime" value="'+time+'"></label>'
+      +'<label class="game-field">'+t('game.venue')+'<input type="text" id="gameVenue" maxlength="80" value="'+venue+'"></label>'
+      +'<button class="btn btn-primary" onclick="createGame()">'+t('game.create')+'</button>';
+    return;
+  }
+  const groups=groupResponses(g);
+  const mine=currentPlayerName?responseFor(g,currentPlayerName):null;
+  let html='<div class="game-when">'+escHtml(gameWhen(g))+'</div>'
+    +(g.venue?'<div class="game-meta">📍 '+escHtml(g.venue)+'</div>':'')
+    +'<div class="game-count">'+t('game.confirmed',{n:groups.in.length})+'</div>';
+  if(currentPlayerName&&state.players.includes(currentPlayerName)){
+    html+='<div class="rsvp-group">'+t('game.yourAnswer')+'</div><div class="rsvp-buttons">'
+      +RSVP_STATUSES.map(st=>{const on=!!mine&&mine.status===st;
+        return'<button class="rsvp-btn'+(on?' active':'')+'" aria-pressed="'+on+'" data-status="'+st+'" onclick="setRsvp(currentPlayerName,this.dataset.status)">'+t('game.'+st)+'</button>';}).join('')
+      +'</div>';
+  }
+  ['in','maybe','out','noreply'].forEach(key=>{
+    if(!groups[key].length)return;
+    html+='<div class="rsvp-group">'+t('game.'+key)+' ('+groups[key].length+')</div>';
+    groups[key].forEach(p=>{
+      const r=responseFor(g,p),name=escHtml(p);
+      const by=(r&&r.by&&r.by!==p)?'<span class="rsvp-by">'+escHtml(t('game.updatedBy',{name:r.by}))+'</span>':'';
+      html+='<div class="rsvp-row"><div class="rsvp-name">'+name+by+'</div>'
+        +'<select data-player="'+name+'" aria-label="'+escHtml(t('game.setFor',{name:p}))+'" onchange="setRsvp(this.dataset.player,this.value)">'
+        +['noreply'].concat(RSVP_STATUSES).map(st=>'<option value="'+st+'"'+((r?r.status:'noreply')===st?' selected':'')+'>'+t('game.'+st)+'</option>').join('')
+        +'</select></div>';
+    });
+  });
+  html+='<button class="btn btn-primary" style="margin-top:14px" onclick="shareGame()">'+t('game.share')+'</button>'
+    +'<button class="btn btn-outline" onclick="recordGame()">'+t('game.record')+'</button>'
+    +'<button class="btn btn-outline" onclick="removeGame()">'+t('game.remove')+'</button>';
+  el.innerHTML=html;
+}
+
+async function createGame(){
+  const date=document.getElementById('gameDate').value;
+  const time=document.getElementById('gameTime').value;
+  const venue=document.getElementById('gameVenue').value.trim();
+  if(!date||!time){showToast(t('game.needDateTime'));return;}
+  // Someone else may have created a game a moment ago: do not replace it
+  try{
+    const r=await fetch(await dbUrl(FIREBASE_URL,'/rsvps/next'));
+    if(!r.ok){showToast(t('game.saveFailed'));return;}
+    const existing=await r.json();
+    if(existing){applyRsvpLocal('next',existing);showToast(t('game.exists'));return;}
+  }catch(e){showToast(t('game.saveFailed'));return;}
+  const game={id:b36(),date,time,venue,createdBy:currentPlayerName||''};
+  if(await rsvpWrite('/next','PUT',game))applyRsvpLocal('next',game);
+  else showToast(t('game.saveFailed'));
+}
+
+// Each answer is written on its own, so simultaneous answers do not collide
+async function setRsvp(player,status){
+  const g=nextGame();if(!g||!player)return;
+  const path='responses/'+g.id+'/'+playerKey(player);
+  const value=RSVP_STATUSES.includes(status)?{status,by:currentPlayerName||'',at:Date.now()}:null;
+  const ok=await rsvpWrite('/'+path,value?'PUT':'DELETE',value||undefined);
+  if(ok)applyRsvpLocal(path,value);
+  else{showToast(t('game.saveFailed'));renderNextGame();}
+}
+
+function shareText(){
+  const g=nextGame(),groups=groupResponses(g);
+  const lines=['🎾 Padel: '+gameWhen(g)];
+  if(g.venue)lines.push('📍 '+g.venue);
+  lines.push(t('game.confirmed',{n:groups.in.length}));
+  ['in','maybe','out','noreply'].forEach(k=>{if(groups[k].length)lines.push(t('game.'+k)+': '+groups[k].join(', '));});
+  lines.push(t('game.shareAnswer')+' '+location.origin+location.pathname);
+  return lines.join('\n');
+}
+function shareGame(){
+  if(nextGame())window.open('https://wa.me/?text='+encodeURIComponent(shareText()),'_blank','noopener');
+}
+
+function recordGame(){
+  const g=nextGame();if(!g)return;
+  const confirmed=groupResponses(g).in;
+  showPanel('add');
+  recordingGameId=g.id;
+  document.getElementById('sessionDate').value=g.date;
+  // Pre-select only the confirmed players
+  document.querySelectorAll('#sessionPlayers .pcheck').forEach(el=>el.classList.toggle('selected',confirmed.includes(el.dataset.player)));
+  updateSessionPreview();
+  window.scrollTo(0,0);
+}
+
+async function deleteGame(id){
+  if(!await rsvpWrite('/next','DELETE'))return false;
+  applyRsvpLocal('next',null);
+  if(await rsvpWrite('/responses/'+id,'DELETE'))applyRsvpLocal('responses/'+id,null);
+  return true;
+}
+async function removeGame(){
+  const g=nextGame();if(!g||!confirm(t('game.removeConfirm')))return;
+  if(!await deleteGame(g.id))showToast(t('game.saveFailed'));
+}
+
 // ============ NAVIGATION ============
 function showPanel(name){
+  recordingGameId=null;
   document.querySelectorAll('.panel').forEach(p=>p.classList.remove('active'));
   document.querySelectorAll('.nav-btn').forEach(b=>b.classList.remove('active'));
   document.getElementById('panel-'+name).classList.add('active');
@@ -1735,7 +1976,7 @@ function showToast(msg){
   const t=document.getElementById('toast');t.textContent=msg;t.classList.add('show');
   setTimeout(()=>t.classList.remove('show'),2500);
 }
-function renderAll(){renderDashboard();renderSessions();renderBulkHistory();}
+function renderAll(){renderDashboard();renderSessions();renderBulkHistory();renderNextGame();}
 
 // ============ EVENTS ============
 document.addEventListener('change',e=>{
