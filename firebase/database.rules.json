@@ -5,6 +5,10 @@
     "state": {
       ".read": "auth != null && root.child('state/playerAccounts').child(auth.uid).exists()",
       ".write": "auth != null && root.child('state/playerAccounts').child(auth.uid).exists()"
+    },
+    "rsvps": {
+      ".read": "auth != null && root.child('state/playerAccounts').child(auth.uid).exists()",
+      ".write": "auth != null && root.child('state/playerAccounts').child(auth.uid).exists()"
     }
   }
 }
